@@ -117,3 +117,33 @@ The server utilizes the Uncomplicated Firewall (UFW) to enforce access controls.
   ```
 * Ollama (`11434`) must NEVER be exposed publicly:
   * Ensure no rule allows `11434/tcp` inbound from external networks.
+
+---
+
+## 6. Bitwarden Secrets Vault Synchronization
+
+For robust secrets management across all **Hora** ecosystem projects, you can back up and sync your local, gitignored files (`.env` and the SSH private key `test_key`) to your **Bitwarden Vault** under the `"Hora"` folder using our automated CLI synchronization utility.
+
+### Running the Vault Synchronization
+
+#### Windows (PowerShell)
+Execute the pre-configured PowerShell wrapper in your workspace:
+```powershell
+.\deploy\sync_secrets.ps1
+```
+
+#### Cross-Platform (Python)
+Execute the synchronization script directly:
+```bash
+python deploy/sync_secrets.py
+```
+
+### Steps Executed Automatically:
+1. **CLI Presence**: Verifies that the Bitwarden CLI (`bw`) is installed and available.
+2. **Session Verification**: Prompts you to enter your `BW_SESSION` key (or uses the environment variable if already unlocked).
+3. **Folder Resolution**: Searches for a vault folder named `"Hora"` (case-insensitive) and offers to create it if not found.
+4. **Note Synchronization**:
+   * Saves the `.env` settings under a secure note named `Hora Model Host - Environment Secrets (.env)` inside the `"Hora"` folder.
+   * Saves the SSH Private Key under a secure note named `Hora Model Host - SSH Private Key (test_key)` inside the `"Hora"` folder.
+5. **No Duplication**: Automatically edits existing notes in-place if they exist, preventing multiple duplicate notes in your vault.
+
