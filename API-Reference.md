@@ -1,57 +1,139 @@
 # API Reference
 
-The **Hora Model Host API Gateway** exposes an OpenAI-compatible interface. This allows you to drop the endpoint and API key into standard tools (like the official OpenAI SDKs, LangChain, or custom wrappers) by simply changing the `base_url` and `api_key`.
+The **Hora Model Host API Gateway** exposes an OpenAI-compatible interface. Drop the endpoint and API key into any standard tool (OpenAI SDKs, LangChain, OpenCode, or custom wrappers).
 
 ---
 
 ## 1. Authentication
 
-All requests to endpoints (excluding `/health`) require the standard Bearer authentication header:
+All endpoints except discovery routes (`/`, `/v1`, `/health`) require:
 
 ```http
 Authorization: Bearer <YOUR_API_KEY>
 ```
 
+Requests without a valid token receive `401 Unauthorized`.
+
 ---
 
 ## 2. Endpoints
 
-### 2.1. Health Check (Public)
-Checks the status of the gateway and the backend model engine.
+### 2.1. Root Discovery (Public)
 
-* **Endpoint**: `/health`
-* **Method**: `GET`
-* **Auth Required**: No
+| Attribute | Value |
+|---|---|
+| **Path** | `/` |
+| **Method** | `GET` |
+| **Auth** | None |
 
-#### Request Example:
 ```bash
-curl -X GET http://185.194.218.92:8000/health
+curl http://185.194.218.92:8000/
+```
+```json
+{"status": "healthy", "gateway": "online", "message": "Hora Model Host Gateway is online."}
 ```
 
-#### Response Example:
+### 2.2. API v1 Discovery (Public)
+
+| Attribute | Value |
+|---|---|
+| **Path** | `/v1` |
+| **Method** | `GET` |
+| **Auth** | None |
+
+```bash
+curl http://185.194.218.92:8000/v1
+```
+```json
+{"status": "healthy", "gateway": "online", "message": "Hora Model Host Gateway API v1 is online."}
+```
+
+### 2.3. Health Check (Public)
+
+| Attribute | Value |
+|---|---|
+| **Path** | `/health` |
+| **Method** | `GET` |
+| **Auth** | None |
+
+```bash
+curl http://185.194.218.92:8000/health
+```
+```json
+{"status": "healthy", "gateway": "online", "ollama": "online", "model": "gemma4:e4b"}
+```
+
+### 2.4. Chat Completions (Secure)
+
+| Attribute | Value |
+|---|---|
+| **Path** | `/v1/chat/completions` |
+| **Method** | `POST` |
+| **Auth** | `Bearer <API_KEY>` |
+| **Content-Type** | `application/json` |
+| **Streaming** | Supported (`"stream": true`) |
+
+#### Request Schema
 ```json
 {
-  "status": "healthy",
-  "gateway": "online",
-  "ollama": "online",
-  "model": "gemma4:e4b"
+  "model": "gemma4:e4b",
+  "messages": [
+    {"role": "system", "content": "System prompt"},
+    {"role": "user", "content": "User message"}
+  ],
+  "stream": true,
+  "temperature": 0.7
 }
 ```
 
+#### Non-Streaming Response
+```json
+{
+  "id": "chatcmpl-123",
+  "object": "chat.completion",
+  "model": "gemma4:e4b",
+  "choices": [{
+    "index": 0,
+    "message": {"role": "assistant", "content": "Response text"},
+    "finish_reason": "stop"
+  }]
+}
+```
+
+#### Streaming Response (SSE)
+```
+data: {"id":"chatcmpl-123","choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}
+data: {"id":"chatcmpl-123","choices":[{"delta":{"content":" world"},"finish_reason":null}]}
+data: {"id":"chatcmpl-123","choices":[{"delta":{},"finish_reason":"stop"}]}
+data: [DONE]
+```
+
 ---
 
-### 2.2. Chat Completions (Secure)
-Send messages to the hosted Gemma 4 model. Fully supports both non-streaming and real-time token streaming.
+## 3. Error Codes
 
-* **Endpoint**: `/v1/chat/completions`
-* **Method**: `POST`
-* **Auth Required**: Yes (`Bearer <API_KEY>`)
+| Status | Meaning | Common Cause |
+|---|---|---|
+| `200` | Success | Valid request processed |
+| `401` | Unauthorized | Missing/invalid Bearer token |
+| `404` | Not Found | Invalid endpoint path |
+| `502` | Bad Gateway | Ollama not running or crashed |
 
 ---
 
-## 3. Client Examples
+## 4. Timeout Recommendations
 
-### 3.1. Curl Example (Streaming)
+| Client Setting | Recommended Value | Reason |
+|---|---|---|
+| Connection timeout | 600s (10 min) | Cold model load takes 50s-2min |
+| Chunk/read timeout | 60s (1 min) | CPU token generation is slower than GPU |
+| Keep-alive | Enabled | Reuse connections for sequential queries |
+
+---
+
+## 5. Client Examples
+
+### 5.1. cURL (Streaming)
 
 ```bash
 curl -N http://185.194.218.92:8000/v1/chat/completions \
@@ -59,37 +141,25 @@ curl -N http://185.194.218.92:8000/v1/chat/completions \
   -H "Authorization: Bearer <YOUR_API_KEY>" \
   -d '{
     "model": "gemma4:e4b",
-    "messages": [
-      {"role": "user", "content": "Write a short 3-word slogan for space exploration."}
-    ],
+    "messages": [{"role": "user", "content": "Write a 3-word slogan for space exploration."}],
     "stream": true
   }'
 ```
 
-#### Example Output:
-```text
-data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1677652288,"model":"gemma4:e4b","choices":[{"index":0,"delta":{"content":"Reach"},"finish_reason":null}]}
-data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1677652288,"model":"gemma4:e4b","choices":[{"index":0,"delta":{"content":" Beyond"},"finish_reason":null}]}
-data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1677652288,"model":"gemma4:e4b","choices":[{"index":0,"delta":{"content":" Limits."},"finish_reason":null}]}
-data: [DONE]
+### 5.2. Python (OpenAI SDK)
+
+```bash
+pip install openai
 ```
-
----
-
-### 3.2. Python Example (OpenAI SDK)
-
-Make sure you have the official SDK installed: `pip install openai`
 
 ```python
 from openai import OpenAI
 
-# Initialize the client pointing to our secure remote gateway
 client = OpenAI(
     base_url="http://185.194.218.92:8000/v1",
     api_key="<YOUR_API_KEY>"
 )
 
-# Call the model with streaming
 stream = client.chat.completions.create(
     model="gemma4:e4b",
     messages=[
@@ -99,19 +169,17 @@ stream = client.chat.completions.create(
     stream=True,
 )
 
-print("Streaming response:")
 for chunk in stream:
     content = chunk.choices[0].delta.content
     if content:
         print(content, end="", flush=True)
-print()
 ```
 
----
+### 5.3. Node.js (OpenAI SDK)
 
-### 3.3. Node.js Example (OpenAI SDK)
-
-Make sure you have the official SDK installed: `npm install openai`
+```bash
+npm install openai
+```
 
 ```javascript
 import OpenAI from 'openai';
@@ -127,28 +195,21 @@ async function main() {
     messages: [{ role: 'user', content: 'What is 15 * 15?' }],
     stream: true,
   });
-  
   for await (const chunk of stream) {
     process.stdout.write(chunk.choices[0]?.delta?.content || '');
   }
   process.stdout.write('\n');
 }
-
 main();
 ```
 
----
+### 5.4. OpenCode TUI Integration
 
-### 3.4. OpenCode TUI / CLI Integration
+[OpenCode](https://opencode.ai) is a terminal-based AI assistant supporting custom OpenAI-compatible providers.
 
-**OpenCode** is a premium, state-of-the-art developer-centric AI terminal assistant (TUI) from [opencode.ai](https://opencode.ai). You can easily wire your secure remote Gemma 4 instance directly into OpenCode as a custom OpenAI-compatible provider.
+#### Step 1: Provider Config
 
-#### Step 1: OpenCode Configuration (`opencode.json`)
-Create or edit your global OpenCode configuration file.
-* **Linux/macOS**: `~/.config/opencode/opencode.json`
-* **Windows**: `C:\Users\<username>\.config\opencode\opencode.json`
-
-Add the `hora-gemma` provider using the `@ai-sdk/openai-compatible` engine:
+Create/edit (`~/.config/opencode/opencode.json` on Linux/macOS, `C:\Users\<user>\.config\opencode\opencode.json` on Windows):
 
 ```json
 {
@@ -164,39 +225,34 @@ Add the `hora-gemma` provider using the `@ai-sdk/openai-compatible` engine:
         "chunkTimeout": 60000
       },
       "models": {
-        "gemma4:e4b": {
-          "name": "Gemma 4 (4B)"
-        }
+        "gemma4:e4b": { "name": "Gemma 4 (4B)" }
       }
     }
   }
 }
 ```
 
-#### Step 2: OpenCode Credentials (`auth.json`)
-Configure the secure API gateway key.
-* **Linux/macOS**: `~/.local/share/opencode/auth.json`
-* **Windows**: `C:\Users\<username>\.local\share\opencode\auth.json`
+#### Step 2: Auth Config
 
-Provide the bearer credentials matching the gateway's custom provider key:
+Create/edit (`~/.local/share/opencode/auth.json` on Linux/macOS, `C:\Users\<user>\.local\share\opencode\auth.json` on Windows):
 
 ```json
 {
   "hora-gemma": {
     "type": "api",
-    "key": "hora_live_8e94a7cb2c114f0c9780a1d3fbc9581f"
+    "key": "<YOUR_API_KEY>"
   }
 }
 ```
 
-#### Step 3: Run and Chat!
-Execute queries or launch the full interactive terminal TUI using your custom remote Gemma 4 model:
+#### Step 3: Run
 
 ```bash
-# Query the model directly:
-opencode run "Tell me a fun space fact in one sentence." --model hora-gemma/gemma4:e4b --pure --dangerously-skip-permissions
+# One-shot query:
+opencode run "Tell me a fun space fact." --model hora-gemma/gemma4:e4b --pure --dangerously-skip-permissions
 
-# Launch the full split-footer interactive terminal chat TUI:
+# Interactive chat:
 opencode run --model hora-gemma/gemma4:e4b --pure --dangerously-skip-permissions
 ```
 
+> ⚠️ **First request takes 1-2 minutes** (cold model load). Subsequent requests respond in <1 second.

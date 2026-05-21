@@ -1,28 +1,75 @@
 # Welcome to the Hora Model Host Wiki
 
-This wiki contains comprehensive documentation for the **Hora Model Host**, a secure public API gateway for hosting large language models (LLMs) on a remote VPS.
-
-## Setup Overview
-
-The system is deployed on a Contabo VPS (`185.194.218.92`) and consists of:
-1. **Ollama**: An efficient, native runner hosting the optimized **Gemma 4 4B** parameter model (`gemma4:e4b`) to provide high-performance CPU inference (~15-20 tokens per second).
-2. **FastAPI Gateway**: A secure reverse proxy acting as a gatekeeper. It listens publicly on port `8000` and validates all incoming requests against a secret API key via standard `Authorization: Bearer <API_KEY>` headers.
-3. **Systemd Service**: Keeps the FastAPI Gateway daemonized, automatically restarting it on failure or system reboot.
+> A complete, production-ready harness for hosting Google's **Gemma 4 LLM** on a CPU-only VPS, exposed as a secure OpenAI-compatible API — with Bitwarden vault integration and OpenCode TUI support.
 
 ---
 
-## Documentation Sections
+## 📖 Documentation
 
-Explore the following sections to understand the layout, usage, and operations:
-
-* **[Architecture](Architecture.md)**: A detailed look at the request lifecycle, network flow, and service boundaries.
-* **[API Reference](API-Reference.md)**: Functional examples using `curl`, Python (httpx), and standard OpenAI SDK integration (both streaming and non-streaming).
-* **[Deployment & Operations Guide](Deployment-Guide.md)**: Steps on how to log in, monitor the service, pull new models, restart the gateway, and rotate the API Key.
+| Page | Description |
+|---|---|
+| **[Architecture](Architecture)** | System design, network topology, component details, security model |
+| **[API Reference](API-Reference)** | All endpoints, authentication, request/response schemas, client examples |
+| **[Deployment Guide](Deployment-Guide)** | Step-by-step setup, operations runbook, Bitwarden sync, troubleshooting |
 
 ---
 
-## Service Endpoints
+## 🏗️ Dependencies
 
-* **Public Gateway URL**: `http://185.194.218.92:8000`
-* **Health Check (Public)**: `GET http://185.194.218.92:8000/health`
-* **Chat Completions (Secure)**: `POST http://185.194.218.92:8000/v1/chat/completions` (OpenAI Compatible)
+### VPS Server-Side
+
+| Dependency | Version | Purpose |
+|---|---|---|
+| Ubuntu/Debian | 24.04 LTS | Host OS |
+| Python | 3.12+ | Gateway runtime |
+| Ollama | latest | LLM inference engine |
+| systemd | built-in | Service management |
+| UFW | built-in | Firewall |
+| FastAPI | ≥0.110.0 | API framework |
+| Uvicorn | ≥0.28.0 | ASGI server |
+| httpx | ≥0.27.0 | Async HTTP client |
+| python-dotenv | ≥1.0.1 | Env file loader |
+
+### Local Developer Workstation
+
+| Dependency | Version | Purpose |
+|---|---|---|
+| Git | latest | Version control |
+| Python | 3.12+ | Deploy/sync scripts |
+| Node.js | 18+ | Bitwarden CLI & OpenCode runtime |
+| npm | 10+ | Package manager |
+| Bitwarden CLI | latest | Secrets vault (`npm i -g @bitwarden/cli`) |
+| OpenCode | latest | Terminal AI assistant (optional) |
+| SSH client | built-in | VPS access |
+
+### Third-Party Services
+
+| Service | Purpose | Required? |
+|---|---|---|
+| VPS provider (Contabo) | Remote host | ✅ Yes |
+| GitHub | Repo & wiki hosting | ✅ Yes |
+| Bitwarden | Encrypted secrets vault | 🟡 Recommended |
+
+---
+
+## 🌐 Service Endpoints
+
+| Endpoint | Method | Auth | Purpose |
+|---|---|---|---|
+| `http://185.194.218.92:8000/` | GET | No | Root discovery |
+| `http://185.194.218.92:8000/v1` | GET | No | API v1 discovery |
+| `http://185.194.218.92:8000/health` | GET | No | Health check |
+| `http://185.194.218.92:8000/v1/chat/completions` | POST | Bearer | Chat completions |
+
+---
+
+## ⚡ Performance Benchmarks
+
+| Metric | Value |
+|---|---|
+| **Hardware** | AMD EPYC vCPU (6 cores), 16 GB RAM |
+| **Model** | Gemma 4 E4B (4-bit quantized, 9.6 GB) |
+| **Cold Start (TTFT)** | ~50 seconds – 2 minutes |
+| **Active Generation** | 9.13 tokens/second |
+| **Gateway Memory** | ~34 MB (peak 35 MB) |
+| **Gateway Overhead** | <1ms per request |

@@ -1,149 +1,238 @@
 # Deployment & Operations Guide
 
-This guide explains how to administer, monitor, and update the **Hora Model Host** on the remote VPS.
+Complete step-by-step guide to deploy, operate, and maintain the **Hora Model Host** from scratch.
 
 ---
 
-## 1. Directory Structure on VPS
+## 1. Prerequisites
 
-All host code and gateway services reside under the `/app/hora-model-host` directory:
+### VPS Requirements
+| Resource | Minimum | Recommended |
+|---|---|---|
+| vCPU | 4 cores (AVX2) | 6+ cores (AMD EPYC) |
+| RAM | 12 GB | 16+ GB |
+| Disk | 50 GB SSD | 100+ GB SSD |
+| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| Network | Public IPv4 | Static public IPv4 |
 
-```text
-/app/hora-model-host/
-├── .env                  # Secrets, Port, and Model Configs (gitignored)
-├── gateway/              # FastAPI Python application
-│   ├── config.py
-│   └── main.py
-├── venv/                 # Python 3.12 Virtual Environment
-└── deploy/
-    ├── gateway.service   # Systemd service unit source
-    └── install.sh        # Installer script executed during bootstrap
-```
+### Local Workstation
+- Git, Python 3.12+, Node.js 18+, npm, SSH client
+- Bitwarden CLI: `npm install -g @bitwarden/cli`
 
 ---
 
-## 2. Managing Services (Systemd)
+## 2. VPS Provisioning
 
-The FastAPI API Gateway is managed by the systemd daemon as a service named `gateway`.
-
-### Status and Health
-To view whether the service is running, active, and how much memory it uses:
+### 2.1. Generate SSH Keypair
 ```bash
-systemctl status gateway
+ssh-keygen -t rsa -b 2048 -f ./test_key -N ""
+ssh-copy-id -i ./test_key.pub root@YOUR_VPS_IP
 ```
 
-### Starting and Stopping
+### 2.2. Verify CPU Capabilities
 ```bash
-# Start the gateway
-systemctl start gateway
-
-# Stop the gateway
-systemctl stop gateway
-
-# Restart the gateway (e.g. after code changes or config edits)
-systemctl restart gateway
+ssh -i ./test_key root@YOUR_VPS_IP "lscpu | grep -i avx"
 ```
+You should see `avx2` in the output — required for efficient CPU inference.
 
-### Viewing Logs
-To stream stdout/stderr logs from the gateway service in real-time:
+### 2.3. Install System Packages
 ```bash
-journalctl -u gateway -f -n 100
+ssh -i ./test_key root@YOUR_VPS_IP
+apt update -y && apt install -y python3 python3-venv python3-pip curl git
 ```
 
 ---
 
-## 3. Configuration & API Key Rotation
+## 3. Ollama Installation & Model Pull
 
-The gateway reads configurations from `/app/hora-model-host/.env`. 
+### 3.1. Install Ollama
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+systemctl enable ollama
+systemctl start ollama
+```
 
-To change settings (such as the port, backend URL, hosted model, or secret API Key):
-1. SSH into the VPS.
-2. Edit `/app/hora-model-host/.env` using a terminal editor (e.g. `nano`):
-   ```bash
-   nano /app/hora-model-host/.env
-   ```
-3. Update the key:
-   ```env
-   PORT=8000
-   OLLAMA_BASE_URL=http://localhost:11434
-   API_KEY=hora_live_your_new_secure_key_here
-   GEMMA_MODEL=gemma4:e4b
-   ```
-4. Restart the service to apply changes:
-   ```bash
-   systemctl restart gateway
-   ```
+### 3.2. Pull the Model
+```bash
+ollama pull gemma4:e4b    # ~9.6 GB download, 5-15 minutes
+```
 
----
-
-## 4. Managing LLMs (Ollama)
-
-Ollama runs locally as a system daemon. You can manage models directly using the `ollama` CLI on the VPS:
-
-### View Downloaded Models
+### 3.3. Verify
 ```bash
 ollama list
-```
-
-### Download a New Model
-To download another model from the Ollama library (e.g., a larger model if you upgrade to a GPU-enabled VPS, or a smaller specialized one):
-```bash
-# Example: Download Llama 3 8B
-ollama pull llama3
-```
-
-### Delete/Remove a Model
-```bash
-ollama rm gemma4:e4b
+curl http://localhost:11434/v1/models
 ```
 
 ---
 
-## 5. Firewall Management (UFW)
+## 4. Gateway Deployment
 
-The server utilizes the Uncomplicated Firewall (UFW) to enforce access controls.
+### 4.1. Clone or Upload Code
+```bash
+mkdir -p /opt/hora-model-host
+cd /opt/hora-model-host
+git clone https://github.com/aarshps/hora-model-host.git .
+```
+Or upload via SFTP from your local machine.
 
-* Check firewall status:
-  ```bash
-  ufw status verbose
-  ```
-* Allow traffic on port `8000` (FastAPI Gateway):
-  ```bash
-  ufw allow 8000/tcp
-  ```
-* Revoke public traffic on port `8000`:
-  ```bash
-  ufw delete allow 8000/tcp
-  ```
-* Ollama (`11434`) must NEVER be exposed publicly:
-  * Ensure no rule allows `11434/tcp` inbound from external networks.
+### 4.2. Python Virtual Environment
+```bash
+python3 -m venv /opt/hora-model-host/venv
+/opt/hora-model-host/venv/bin/pip install --upgrade pip
+/opt/hora-model-host/venv/bin/pip install -r gateway/requirements.txt
+```
+
+### 4.3. Environment Configuration
+```bash
+cat <<EOF > /opt/hora-model-host/.env
+PORT=8000
+OLLAMA_BASE_URL=http://localhost:11434
+API_KEY=$(python3 -c "import secrets; print(f'hora_live_{secrets.token_hex(16)}')")
+GEMMA_MODEL=gemma4:e4b
+EOF
+chmod 600 /opt/hora-model-host/.env
+cat /opt/hora-model-host/.env   # Note your API_KEY!
+```
+
+### 4.4. Systemd Service Setup
+```bash
+cp deploy/gateway.service /etc/systemd/system/gateway.service
+systemctl daemon-reload
+systemctl enable gateway
+systemctl start gateway
+```
+
+### 4.5. Verify Service
+```bash
+systemctl status gateway
+journalctl -u gateway -f -n 20
+```
 
 ---
 
-## 6. Bitwarden Secrets Vault Synchronization
+## 5. Firewall Configuration (UFW)
 
-For robust secrets management across all **Hora** ecosystem projects, you can back up and sync your local, gitignored files (`.env` and the SSH private key `test_key`) to your **Bitwarden Vault** under the `"Hora"` folder using our automated CLI synchronization utility.
+```bash
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp       # SSH
+ufw allow 8000/tcp     # Gateway (public)
+# Do NOT allow 11434 — Ollama stays internal
+ufw enable
+ufw status verbose
+```
 
-### Running the Vault Synchronization
+---
 
-#### Windows (PowerShell)
-Execute the pre-configured PowerShell wrapper in your workspace:
+## 6. Environment Variables Reference
+
+| Variable | Required | Description | Default |
+|---|---|---|---|
+| `PORT` | No | Gateway listen port | `8000` |
+| `OLLAMA_BASE_URL` | No | Internal Ollama URL | `http://localhost:11434` |
+| `API_KEY` | **Yes** | Bearer auth token | — |
+| `GEMMA_MODEL` | No | Ollama model ID | `gemma4:e4b` |
+| `BW_PASSWORD` | No | Bitwarden master password (local `.env` only) | — |
+
+---
+
+## 7. Bitwarden Vault Sync
+
+Securely vault your `.env` and SSH key into your Bitwarden vault under a `"Hora"` folder.
+
+### Prerequisites
+1. Install: `npm install -g @bitwarden/cli`
+2. Login: `bw login`
+3. Add `BW_PASSWORD=your_master_password` to your local `.env`
+
+### Run Sync
 ```powershell
+# Windows:
 .\deploy\sync_secrets.ps1
-```
 
-#### Cross-Platform (Python)
-Execute the synchronization script directly:
-```bash
+# Cross-platform:
 python deploy/sync_secrets.py
 ```
 
-### Steps Executed Automatically:
-1. **CLI Presence**: Verifies that the Bitwarden CLI (`bw`) is installed and available.
-2. **Session Verification**: Prompts you to enter your `BW_SESSION` key (or uses the environment variable if already unlocked).
-3. **Folder Resolution**: Searches for a vault folder named `"Hora"` (case-insensitive) and offers to create it if not found.
-4. **Note Synchronization**:
-   * Saves the `.env` settings under a secure note named `Hora Model Host - Environment Secrets (.env)` inside the `"Hora"` folder.
-   * Saves the SSH Private Key under a secure note named `Hora Model Host - SSH Private Key (test_key)` inside the `"Hora"` folder.
-5. **No Duplication**: Automatically edits existing notes in-place if they exist, preventing multiple duplicate notes in your vault.
+### What It Does
+1. Unlocks vault using `BW_PASSWORD` from `.env`
+2. Finds/creates `"Hora"` folder in your vault
+3. Creates/updates secure notes for `.env` and `test_key`
+4. Prevents duplicates by updating existing items
 
+---
+
+## 8. Managing Services
+
+### Gateway
+```bash
+systemctl status gateway           # Check health
+systemctl restart gateway          # Restart after code changes
+systemctl stop gateway             # Stop service
+journalctl -u gateway -f -n 100    # Stream live logs
+```
+
+### Ollama
+```bash
+systemctl status ollama
+systemctl restart ollama
+ollama list                        # List models
+ollama pull <model_name>           # Pull new model
+ollama rm <model_name>             # Remove model
+```
+
+---
+
+## 9. API Key Rotation
+
+1. Generate new key:
+   ```bash
+   python3 -c "import secrets; print(f'hora_live_{secrets.token_hex(16)}')"
+   ```
+2. Update `/opt/hora-model-host/.env` on VPS
+3. Restart gateway: `systemctl restart gateway`
+4. Update local `.env` and client configs (OpenCode `auth.json`, etc.)
+5. Re-sync to Bitwarden: `python deploy/sync_secrets.py`
+
+---
+
+## 10. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| First request takes 1-2 min | Cold model load into RAM | Wait; set `OLLAMA_KEEP_ALIVE=-1` |
+| `401 Unauthorized` | Wrong/missing Bearer token | Verify API_KEY in `.env` and client |
+| OpenCode hangs on connect | Missing public `/` or `/v1` routes | Ensure gateway has discovery endpoints |
+| `502 Bad Gateway` | Ollama not running | `systemctl restart ollama` |
+| `npm` hooks fail | `node` not on PATH | Add Node.js to PATH explicitly |
+| Python emoji output fails | Windows cp1252 encoding | Force UTF-8 in script |
+
+---
+
+## 11. Optimization Tips
+
+### Eliminate Cold Start Latency
+```bash
+systemctl edit ollama
+# Add under [Service]:
+Environment="OLLAMA_KEEP_ALIVE=-1"
+# Then: systemctl restart ollama
+```
+
+### Add HTTPS/TLS (Production)
+Deploy Caddy as a reverse proxy in front of port 8000:
+```bash
+apt install caddy
+# Configure Caddyfile with your domain + auto-SSL
+```
+
+### Rate Limiting
+Add FastAPI middleware for per-IP rate limiting to prevent abuse.
+
+### Health Monitoring
+Set up UptimeRobot or similar to ping `/health` every 5 minutes.
+
+### Model Upgrades
+With more RAM, consider larger models for higher quality:
+- `gemma4:e12b` — 12B params, needs ~24 GB RAM
+- `gemma4:e27b` — 27B params, needs ~48 GB RAM

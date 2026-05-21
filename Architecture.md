@@ -1,12 +1,43 @@
 # System Architecture
 
-The **Hora Model Host** architecture is designed to securely expose local LLMs running on a remote CPU-only VPS to the public internet while ensuring strict access control, standard protocols (OpenAI compatibility), and near-zero latency overhead.
+The **Hora Model Host** securely exposes LLMs running on a remote CPU-only VPS to the public internet via an OpenAI-compatible API with strict access control.
 
 ---
 
-## Architecture Diagram
+## Network Topology
 
-The flow below represents a client querying the Gemma 4 LLM:
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                         INTERNET                                │
+│   [Any OpenAI-compatible Client]                                │
+│        curl / Python SDK / Node SDK / OpenCode TUI              │
+│                           │                                     │
+│                   Authorization: Bearer <KEY>                   │
+└───────────────────────────┼─────────────────────────────────────┘
+                            │ Port 8000 (Public)
+┌───────────────────────────┼─────────────────────────────────────┐
+│                    CONTABO VPS (185.194.218.92)                  │
+│              ┌────────────▼────────────────┐                    │
+│              │   FastAPI Gateway (Uvicorn) │                    │
+│              │   - Bearer Auth Validation  │                    │
+│              │   - Async Stream Proxy      │                    │
+│              │   - Public Discovery Routes │                    │
+│              └────────────┬────────────────┘                    │
+│                           │ localhost:11434 (Private)            │
+│              ┌────────────▼────────────────┐                    │
+│              │     Ollama Daemon           │                    │
+│              │   - Gemma 4 E4B (9.6 GB)   │                    │
+│              │   - CPU AVX2 Optimized      │                    │
+│              └─────────────────────────────┘                    │
+│   [UFW Firewall]                                                │
+│     ✅ 8000/tcp → Public    ✅ 22/tcp → SSH                     │
+│     ❌ 11434/tcp → Blocked                                      │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Request Lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -27,7 +58,7 @@ sequenceDiagram
         
         loop Token Streaming (Event-Stream)
             GM-->>OL: Streaming chunk
-            OL-->>GW: Forward chunk (chunks of bytes)
+            OL-->>GW: Forward chunk (bytes)
             GW-->>Client: Stream SSE event chunk (data: {...})
         end
         
@@ -40,23 +71,56 @@ sequenceDiagram
 
 ## Component Details
 
-### 1. External Client
-Any standard client capable of talking to an OpenAI-compatible API (e.g., LangChain, LlamaIndex, official OpenAI Python/Node SDKs, `curl`, or frontend apps). Requests must include:
-* Header: `Authorization: Bearer <API_KEY>`
+### 1. FastAPI Gateway (Security Reverse Proxy)
 
-### 2. FastAPI Gateway (Security Reverse Proxy)
-* **Technology**: Python 3.12, FastAPI, Uvicorn, HTTPX.
-* **Role**: Acts as the gatekeeper. It intercepts all public inbound traffic on port `8000`.
-* **Security Layer**: Rejects any requests lacking a valid `Authorization` header matching the server's `.env` configuration.
-* **Proxy Engine**: An asynchronous reverse proxy powered by `httpx.AsyncClient` that forwards incoming requests directly to local Ollama on a stream-by-stream basis, preserving chunking and preventing high memory usage on the VPS.
-* **Service Management**: Run under systemd as `gateway.service`, ensuring persistent execution and automated restarts.
+| Attribute | Value |
+|---|---|
+| **Technology** | Python 3.12, FastAPI, Uvicorn, HTTPX |
+| **Port** | 8000 (public) |
+| **Service** | `gateway.service` (systemd) |
+| **Install Path** | `/opt/hora-model-host/` |
 
-### 3. Ollama (Model Host Backend)
-* **Technology**: Ollama (C++ / Go native runner).
-* **Role**: Hosts and manages LLMs locally. It is bound to `127.0.0.1:11434` so it cannot be accessed directly from the public internet.
-* **Model**: **Gemma 4 E4B** (`gemma4:e4b`). This model is highly optimized for CPU inference, taking advantage of local CPU instruction sets (AVX2/AVX-512) to deliver ~15-20 tokens per second without a discrete GPU.
+**Responsibilities**:
+- Intercepts all public traffic on port 8000
+- Validates `Authorization: Bearer <API_KEY>` against `.env`
+- Exposes unauthenticated discovery endpoints (`/`, `/v1`, `/health`) for client pre-flight checks
+- Async reverse proxy via `httpx.AsyncClient` with `stream=True` — pipes Ollama chunks to client
+- Strips `content-length`, `transfer-encoding`, `connection` headers to prevent HTTP framing conflicts
 
-### 4. Firewall (UFW)
-* **Port 8000/TCP**: Open to allow public API requests.
-* **Port 11434/TCP (Ollama)**: Kept closed to the public. All communication must traverse the secure FastAPI gateway.
-* **Port 22/TCP (SSH)**: Protected by standard host configuration.
+### 2. Ollama (Model Host Backend)
+
+| Attribute | Value |
+|---|---|
+| **Technology** | Ollama (C++ / Go native runner) |
+| **Port** | 11434 (localhost only) |
+| **Model** | `gemma4:e4b` (4-bit quantized, 9.6 GB) |
+| **Keep-Alive** | 5 min default (set `-1` for permanent) |
+
+**Responsibilities**:
+- Hosts and manages LLMs locally, bound to `127.0.0.1:11434`
+- Exploits CPU instruction sets (AVX2/AVX-512) for fast inference
+- OpenAI-compatible API at `/v1/chat/completions`
+
+### 3. UFW Firewall
+
+| Port | Protocol | Access | Purpose |
+|---|---|---|---|
+| 8000 | TCP | ✅ Public | FastAPI Gateway |
+| 22 | TCP | ✅ SSH | Server management |
+| 11434 | TCP | ❌ Blocked | Ollama (internal only) |
+
+---
+
+## Security Model
+
+1. **Network Isolation**: Ollama binds to `127.0.0.1` only; UFW blocks port 11434 externally
+2. **Authentication**: All non-discovery endpoints require valid Bearer token
+3. **Secrets Segregation**: API keys stored in `.env` (gitignored), SSH keys gitignored, both vaulted in Bitwarden
+4. **Discovery Endpoints**: `/`, `/v1`, `/health` are deliberately public to support OpenAI-compatible client pre-flight checks without authentication hangs
+5. **CORS**: Permissive (`*`) for development convenience — restrict in production
+
+---
+
+## Key Design Decision: Public Discovery Endpoints
+
+Many OpenAI-compatible SDKs (including `@ai-sdk/openai-compatible` used by OpenCode) send unauthenticated `GET /` or `GET /v1` before making API calls. If these return `401`, clients silently fail or hang indefinitely. The gateway deliberately exposes these as public routes returning simple JSON health status.
