@@ -214,18 +214,26 @@ Create/edit (`~/.config/opencode/opencode.json` on Linux/macOS, `C:\Users\<user>
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "hora-gemma/gemma4:e4b",
+  "model": "hora-model-host/qwen3.6:35b",
   "provider": {
-    "hora-gemma": {
+    "hora-model-host": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "Hora Gemma 4",
+      "name": "Hora Model Host",
       "options": {
         "baseURL": "http://185.194.218.92:8000/v1",
         "timeout": 600000,
         "chunkTimeout": 60000
       },
       "models": {
-        "gemma4:e4b": { "name": "Gemma 4 (4B)" }
+        "gemma4:e4b": {
+          "name": "Gemma 4 (4B)"
+        },
+        "gemma4:31b": {
+          "name": "Gemma 4 (31B)"
+        },
+        "qwen3.6:35b": {
+          "name": "Qwen 3.6 (35B-A3B)"
+        }
       }
     }
   }
@@ -238,7 +246,7 @@ Create/edit (`~/.local/share/opencode/auth.json` on Linux/macOS, `C:\Users\<user
 
 ```json
 {
-  "hora-gemma": {
+  "hora-model-host": {
     "type": "api",
     "key": "<YOUR_API_KEY>"
   }
@@ -248,11 +256,15 @@ Create/edit (`~/.local/share/opencode/auth.json` on Linux/macOS, `C:\Users\<user
 #### Step 3: Run
 
 ```bash
-# One-shot query:
-opencode run "Tell me a fun space fact." --model hora-gemma/gemma4:e4b --pure --dangerously-skip-permissions
+# One-shot query using the default model (Qwen 3.6 35B):
+opencode run "Tell me a fun space fact." --pure --dangerously-skip-permissions
+
+# One-shot query targeting Gemma 4 31B:
+opencode run "Tell me a fun space fact." --model hora-model-host/gemma4:31b --pure --dangerously-skip-permissions
 
 # Interactive chat:
-opencode run --model hora-gemma/gemma4:e4b --pure --dangerously-skip-permissions
+opencode run --pure --dangerously-skip-permissions
 ```
 
-> ⚠️ **First request takes 1-2 minutes** (cold model load). Subsequent requests respond in <1 second.
+> ⚠️ **First request can take 1-2 minutes** if a model needs to be cold-loaded into RAM on the remote server. With systemd permanent residency enabled (`OLLAMA_KEEP_ALIVE=-1`), loaded models respond instantly.
+
