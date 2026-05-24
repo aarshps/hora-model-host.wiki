@@ -1,75 +1,118 @@
-# Welcome to the Hora Model Host Wiki
+# Hora Model Host Wiki
 
-> A complete, production-ready harness for hosting Google's **Gemma 4 LLM** on a CPU-only VPS, exposed as a secure OpenAI-compatible API — with Bitwarden vault integration and OpenCode TUI support.
+> A reusable, **model-agnostic** harness for hosting open-source LLMs on a
+> CPU-only VPS — with a secure OpenAI-compatible gateway, perf tuning
+> scripts, and one-shot installers for the **OpenClaw** and **Hermes Agent**
+> messaging agents (Telegram, Discord, Slack, WhatsApp…).
+>
+> The reference deployment is **"Con Taboclo"** — our personal Telegram
+> agent running on a Contabo VPS. Fork the repo, swap the values, and you
+> have your own.
 
 ---
 
-## 📖 Documentation
+## 📖 Documentation map
 
-| Page | Description |
+### Getting started
+| Page | What it covers |
 |---|---|
-| **[Architecture](Architecture)** | System design, network topology, component details, security model |
-| **[API Reference](API-Reference)** | All endpoints, authentication, request/response schemas, client examples |
-| **[Deployment Guide](Deployment-Guide)** | Step-by-step setup, operations runbook, Bitwarden sync, troubleshooting |
+| **[Deployment Guide](Deployment-Guide)** | VPS → Ollama → gateway → firewall, end to end |
+| **[Architecture](Architecture)** | Network topology, components, security model |
+| **[API Reference](API-Reference)** | Endpoints, auth, streaming, client SDKs |
+
+### Going fast
+| Page | What it covers |
+|---|---|
+| **[Performance Tuning](Performance-Tuning)** | The `tune_ollama.sh` recipe + the bandwidth ceiling math |
+| **[Choosing a Model](Choosing-a-Model)** | Speed/quality matrix for CPU-only VPSes |
+
+### Adding an agent (Telegram bot)
+| Page | What it covers |
+|---|---|
+| **[Choosing an Agent](Choosing-an-Agent)** | OpenClaw vs Hermes Agent decision matrix |
+| **[OpenClaw Telegram Bot](OpenClaw-Telegram-Bot)** | Reference setup — what "Con Taboclo" runs |
+| **[Hermes Agent Telegram Bot](Hermes-Agent-Telegram-Bot)** | Alternative agent, with one-shot OpenClaw migration |
+| **[Agent Skills](Agent-Skills)** | Knowledge-transfer memo for AI agents working on this repo |
+
+---
+
+## 🚀 Five-minute path to "Con Taboclo"
+
+If you have a fresh Ubuntu 24.04 VPS, an Ollama model in mind, and a
+Telegram bot token, the full happy path is:
+
+```bash
+ssh -i test_key root@<VPS_IP>
+git clone https://github.com/aarshps/hora-model-host /opt/hora-model-host
+cd /opt/hora-model-host
+
+# 1. Gateway
+bash deploy/install.sh
+
+# 2. Make Ollama fast
+sudo deploy/tune_ollama.sh --apply
+
+# 3. Pick + pull a fast model
+ollama pull qwen2.5:7b-instruct
+echo 'MODEL_ID=qwen2.5:7b-instruct' >> .env
+systemctl restart gateway
+
+# 4. Wire up Telegram via OpenClaw (or install_hermes.sh)
+sudo MODEL_ID=qwen2.5:7b-instruct \
+     TELEGRAM_BOT_TOKEN=<token> \
+     deploy/install_openclaw.sh
+
+# 5. On Telegram: DM the bot, send /start, copy the pairing code,
+#    then back on the VPS:
+openclaw pairing approve telegram <CODE>
+```
+
+That's it — you now have a self-hosted personal AI agent reachable from
+your phone.
 
 ---
 
 ## 🏗️ Dependencies
 
 ### VPS Server-Side
+- Ubuntu 24.04 LTS, Python 3.12+, Ollama, systemd, UFW
+- Python: FastAPI ≥0.110, Uvicorn ≥0.28, httpx ≥0.27, python-dotenv ≥1.0
+- One of: **OpenClaw** or **Hermes Agent** (one-shot installers ship in `deploy/`)
 
-| Dependency | Version | Purpose |
-|---|---|---|
-| Ubuntu/Debian | 24.04 LTS | Host OS |
-| Python | 3.12+ | Gateway runtime |
-| Ollama | latest | LLM inference engine |
-| systemd | built-in | Service management |
-| UFW | built-in | Firewall |
-| FastAPI | ≥0.110.0 | API framework |
-| Uvicorn | ≥0.28.0 | ASGI server |
-| httpx | ≥0.27.0 | Async HTTP client |
-| python-dotenv | ≥1.0.1 | Env file loader |
+### Local workstation
+- Git, Python 3.12+, Node.js 18+, npm, SSH client
+- *(optional)* Bitwarden CLI for vault sync
 
-### Local Developer Workstation
-
-| Dependency | Version | Purpose |
-|---|---|---|
-| Git | latest | Version control |
-| Python | 3.12+ | Deploy/sync scripts |
-| Node.js | 18+ | Bitwarden CLI & OpenCode runtime |
-| npm | 10+ | Package manager |
-| Bitwarden CLI | latest | Secrets vault (`npm i -g @bitwarden/cli`) |
-| OpenCode | latest | Terminal AI assistant (optional) |
-| SSH client | built-in | VPS access |
-
-### Third-Party Services
-
-| Service | Purpose | Required? |
-|---|---|---|
-| VPS provider (Contabo) | Remote host | ✅ Yes |
-| GitHub | Repo & wiki hosting | ✅ Yes |
-| Bitwarden | Encrypted secrets vault | 🟡 Recommended |
+### Third-party services
+- VPS provider (Contabo, Hetzner, anything)
+- Telegram (for the bot token)
+- GitHub (repo + wiki hosting)
+- *(optional)* Bitwarden (encrypted secrets vault)
 
 ---
 
-## 🌐 Service Endpoints
+## 🌐 Gateway endpoints
 
-| Endpoint | Method | Auth | Purpose |
-|---|---|---|---|
-| `http://185.194.218.92:8000/` | GET | No | Root discovery |
-| `http://185.194.218.92:8000/v1` | GET | No | API v1 discovery |
-| `http://185.194.218.92:8000/health` | GET | No | Health check |
-| `http://185.194.218.92:8000/v1/chat/completions` | POST | Bearer | Chat completions |
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET /` | — | Public discovery |
+| `GET /v1` | — | OpenAI-style discovery |
+| `GET /health` | — | Ollama liveness + current model |
+| `POST /v1/chat/completions` | Bearer | Chat completion (streaming or not) |
+| `* /{path}` | Bearer | Catch-all reverse-proxy to Ollama |
+
+Full details on [API Reference](API-Reference).
 
 ---
 
-## ⚡ Performance Benchmarks
+## ⚡ Current Con Taboclo numbers
 
 | Metric | Value |
 |---|---|
-| **Hardware** | AMD EPYC CPU (12 Cores, 48GB RAM, No GPU) |
-| **Model** | Gemma 4 E4B (4-bit quantized, 9.6 GB) |
-| **Cold Start (TTFT)** | ~50 seconds – 2 minutes |
-| **Active Generation** | 9.13 tokens/second |
-| **Gateway Memory** | ~34 MB (peak 35 MB) |
-| **Gateway Overhead** | <1ms per request |
+| **Hardware** | AMD EPYC, 12 cores, 48 GB RAM, no GPU (Contabo VPS XL) |
+| **Gateway overhead** | <1 ms per request |
+| **Model speed (qwen2.5:7b Q4)** | 4–7 tokens/sec (recommended) |
+| **Model speed (qwen3.6:35b)** | 1.19 t/s (legacy, do not use for chat) |
+| **Cold start** | 0 s with `OLLAMA_KEEP_ALIVE=-1` |
+
+See [Performance Tuning](Performance-Tuning) for the full benchmark.

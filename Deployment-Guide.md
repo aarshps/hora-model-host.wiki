@@ -1,116 +1,123 @@
 # Deployment & Operations Guide
 
-Complete step-by-step guide to deploy, operate, and maintain the **Hora Model Host** from scratch.
+End-to-end runbook for standing up the harness on a fresh Ubuntu 24.04
+VPS, plus day-2 ops.
 
 ---
 
 ## 1. Prerequisites
 
-### VPS Requirements
-| Resource | Minimum | Recommended |
+### VPS
+| Resource | Minimum | Recommended (Con Taboclo) |
 |---|---|---|
-| vCPU | 4 cores (AVX2) | 6+ cores (AMD EPYC) |
-| RAM | 12 GB | 16+ GB |
+| vCPU | 4 (AVX2) | 12 (AMD EPYC) |
+| RAM | 12 GB | 48 GB |
 | Disk | 50 GB SSD | 100+ GB SSD |
 | OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
 | Network | Public IPv4 | Static public IPv4 |
 
-### Local Workstation
+### Local workstation
 - Git, Python 3.12+, Node.js 18+, npm, SSH client
-- Bitwarden CLI: `npm install -g @bitwarden/cli`
+- Bitwarden CLI (optional): `npm install -g @bitwarden/cli`
+
+### Third-party
+- A model in mind (see [Choosing a Model](Choosing-a-Model))
+- A Telegram bot token from [@BotFather](https://t.me/BotFather) **if** you
+  plan to install an agent
 
 ---
 
-## 2. VPS Provisioning
+## 2. VPS provisioning
 
-### 2.1. Generate SSH Keypair
 ```bash
+# Generate keypair (no passphrase for automation)
 ssh-keygen -t rsa -b 2048 -f ./test_key -N ""
-ssh-copy-id -i ./test_key.pub root@YOUR_VPS_IP
+ssh-copy-id -i ./test_key.pub root@<VPS_IP>
+
+# Verify AVX2 support (required for efficient CPU inference)
+ssh -i ./test_key root@<VPS_IP> "lscpu | grep -i avx"
+
+# Base packages
+ssh -i ./test_key root@<VPS_IP> \
+  "apt update -y && apt install -y python3 python3-venv python3-pip curl git gettext"
 ```
 
-### 2.2. Verify CPU Capabilities
-```bash
-ssh -i ./test_key root@YOUR_VPS_IP "lscpu | grep -i avx"
-```
-You should see `avx2` in the output — required for efficient CPU inference.
-
-### 2.3. Install System Packages
-```bash
-ssh -i ./test_key root@YOUR_VPS_IP
-apt update -y && apt install -y python3 python3-venv python3-pip curl git
-```
+(`gettext` provides `envsubst`, which the installers use for templating.)
 
 ---
 
-## 3. Ollama Installation & Model Pull
+## 3. Install Ollama + a starter model
 
-### 3.1. Install Ollama
 ```bash
+ssh -i ./test_key root@<VPS_IP>
 curl -fsSL https://ollama.com/install.sh | sh
-systemctl enable ollama
-systemctl start ollama
-```
+systemctl enable --now ollama
 
-### 3.2. Pull the Model
-```bash
-ollama pull gemma4:e4b    # ~9.6 GB download, 5-15 minutes
-```
+# Pull a fast starter model — see Choosing-a-Model for the full matrix
+ollama pull qwen2.5:7b-instruct
 
-### 3.3. Verify
-```bash
+# Verify
 ollama list
 curl http://localhost:11434/v1/models
 ```
 
 ---
 
-## 4. Gateway Deployment
+## 4. Deploy the gateway
 
-### 4.1. Clone or Upload Code
 ```bash
 mkdir -p /opt/hora-model-host
 cd /opt/hora-model-host
-git clone https://github.com/aarshps/hora-model-host.git .
-```
-Or upload via SFTP from your local machine.
+git clone https://github.com/aarshps/hora-model-host .
 
-### 4.2. Python Virtual Environment
-```bash
-python3 -m venv /opt/hora-model-host/venv
-/opt/hora-model-host/venv/bin/pip install --upgrade pip
-/opt/hora-model-host/venv/bin/pip install -r gateway/requirements.txt
-```
+python3 -m venv venv
+venv/bin/pip install --upgrade pip
+venv/bin/pip install -r gateway/requirements.txt
 
-### 4.3. Environment Configuration
-```bash
-cat <<EOF > /opt/hora-model-host/.env
+# Configure .env
+cat > .env <<EOF
 PORT=8000
 OLLAMA_BASE_URL=http://localhost:11434
 API_KEY=$(python3 -c "import secrets; print(f'hora_live_{secrets.token_hex(16)}')")
-GEMMA_MODEL=gemma4:e4b
+MODEL_ID=qwen2.5:7b-instruct
+DEPLOYMENT_NAME=Hora Model Host
 EOF
-chmod 600 /opt/hora-model-host/.env
-cat /opt/hora-model-host/.env   # Note your API_KEY!
-```
+chmod 600 .env
+cat .env   # note your API_KEY!
 
-### 4.4. Systemd Service Setup
-```bash
+# Install systemd unit + start
 cp deploy/gateway.service /etc/systemd/system/gateway.service
 systemctl daemon-reload
-systemctl enable gateway
-systemctl start gateway
-```
+systemctl enable --now gateway
 
-### 4.5. Verify Service
-```bash
+# Verify
 systemctl status gateway
 journalctl -u gateway -f -n 20
 ```
 
 ---
 
-## 5. Firewall Configuration (UFW)
+## 5. Apply the perf-tuning preset
+
+This is the single highest-impact knob after model choice.
+
+```bash
+sudo deploy/tune_ollama.sh                # dry-run — prints planned config
+sudo deploy/tune_ollama.sh --apply        # write override + restart Ollama
+```
+
+Defaults:
+- `OLLAMA_KEEP_ALIVE=-1` — model stays resident forever (no cold starts)
+- `OLLAMA_MAX_LOADED_MODELS=1` — safe ceiling, no OOM risk
+- `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_CONTEXT_LENGTH=8192`
+- `OLLAMA_KV_CACHE_TYPE=q4_0`, `OLLAMA_FLASH_ATTENTION=1`
+- `OLLAMA_NUM_THREAD=<nproc>`
+
+See [Performance Tuning](Performance-Tuning) for when to deviate.
+
+---
+
+## 6. Firewall
 
 ```bash
 ufw default deny incoming
@@ -124,115 +131,149 @@ ufw status verbose
 
 ---
 
-## 6. Environment Variables Reference
+## 7. Add an agent layer (Telegram bot) — optional
 
-| Variable | Required | Description | Default |
-|---|---|---|---|
-| `PORT` | No | Gateway listen port | `8000` |
-| `OLLAMA_BASE_URL` | No | Internal Ollama URL | `http://localhost:11434` |
-| `API_KEY` | **Yes** | Bearer auth token | — |
-| `GEMMA_MODEL` | No | Ollama model ID | `gemma4:e4b` |
-| `BW_PASSWORD` | No | Bitwarden master password (local `.env` only) | — |
+Two well-supported options. See [Choosing an Agent](Choosing-an-Agent) for
+the decision matrix.
+
+```bash
+# OpenClaw (stable, since Nov 2025)
+sudo MODEL_ID=qwen2.5:7b-instruct \
+     TELEGRAM_BOT_TOKEN=<from-BotFather> \
+     deploy/install_openclaw.sh
+
+# Hermes Agent (newer, self-improving, since Feb 2026)
+sudo MODEL_ID=qwen2.5:7b-instruct \
+     TELEGRAM_BOT_TOKEN=<from-BotFather> \
+     deploy/install_hermes.sh
+```
+
+Then pair the bot:
+
+```text
+1. DM your bot on Telegram, send /start
+2. Copy the pairing code from the bot's reply
+3. On the VPS:
+     openclaw pairing approve telegram <CODE>   # or: hermes pair approve telegram <CODE>
+```
+
+Full runbooks:
+- [OpenClaw Telegram Bot](OpenClaw-Telegram-Bot)
+- [Hermes Agent Telegram Bot](Hermes-Agent-Telegram-Bot)
 
 ---
 
-## 7. Bitwarden Vault Sync
+## 8. Bitwarden vault sync (optional)
 
-Securely vault your `.env` and SSH key into your Bitwarden vault under a `"Hora"` folder.
-
-### Prerequisites
-1. Install: `npm install -g @bitwarden/cli`
-2. Login: `bw login`
-3. Add `BW_PASSWORD=your_master_password` to your local `.env`
-
-### Run Sync
-```powershell
-# Windows:
-.\deploy\sync_secrets.ps1
-
-# Cross-platform:
+```bash
+npm install -g @bitwarden/cli
+bw login
+echo 'BW_PASSWORD=<master>' >> /opt/hora-model-host/.env
 python deploy/sync_secrets.py
 ```
 
-### What It Does
-1. Unlocks vault using `BW_PASSWORD` from `.env`
-2. Finds/creates `"Hora"` folder in your vault
-3. Creates/updates secure notes for `.env` and `test_key`
-4. Prevents duplicates by updating existing items
+Vaults `.env` and `test_key` into a `Hora` folder in your Bitwarden vault.
+Safe across machine wipes.
 
 ---
 
-## 8. Managing Services
+## 9. Benchmark
+
+```bash
+python deploy/benchmark_model.py --model qwen2.5:7b-instruct
+# … writes performance_report.md with TTFT, total, ~tokens, t/s for
+#   short/medium/long prompts
+```
+
+Or sweep every model Ollama has loaded:
+
+```bash
+python deploy/benchmark_model.py --all
+```
+
+---
+
+## 10. Day-2 operations
 
 ### Gateway
+
 ```bash
-systemctl status gateway           # Check health
-systemctl restart gateway          # Restart after code changes
-systemctl stop gateway             # Stop service
-journalctl -u gateway -f -n 100    # Stream live logs
+systemctl status gateway
+systemctl restart gateway          # after code/.env changes
+journalctl -u gateway -f -n 100
 ```
 
 ### Ollama
+
 ```bash
 systemctl status ollama
 systemctl restart ollama
-ollama list                        # List models
-ollama pull <model_name>           # Pull new model
-ollama rm <model_name>             # Remove model
+ollama list
+ollama pull <model>
+ollama rm <model>
+```
+
+### Agent (OpenClaw or Hermes)
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/0
+
+systemctl --user status openclaw-gateway     # or hermes-gateway
+systemctl --user restart openclaw-gateway
+journalctl --user -u openclaw-gateway -f -n 100
 ```
 
 ---
 
-## 9. API Key Rotation
+## 11. API key rotation
 
-1. Generate new key:
-   ```bash
-   python3 -c "import secrets; print(f'hora_live_{secrets.token_hex(16)}')"
-   ```
-2. Update `/opt/hora-model-host/.env` on VPS
-3. Restart gateway: `systemctl restart gateway`
-4. Update local `.env` and client configs (OpenCode `auth.json`, etc.)
-5. Re-sync to Bitwarden: `python deploy/sync_secrets.py`
+```bash
+# 1. Generate
+NEW_KEY="hora_live_$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+
+# 2. Update on VPS
+sed -i "s/^API_KEY=.*/API_KEY=$NEW_KEY/" /opt/hora-model-host/.env
+systemctl restart gateway
+
+# 3. Update local .env, client configs (OpenCode auth.json, etc.)
+# 4. Re-sync to Bitwarden
+python deploy/sync_secrets.py
+```
 
 ---
 
-## 10. Troubleshooting
+## 12. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| First request takes 1-2 min | Cold model load into RAM | Wait; set `OLLAMA_KEEP_ALIVE=-1` |
-| `401 Unauthorized` | Wrong/missing Bearer token | Verify API_KEY in `.env` and client |
-| OpenCode hangs on connect | Missing public `/` or `/v1` routes | Ensure gateway has discovery endpoints |
+| First request 1–2 min | Cold model load | Apply `tune_ollama.sh --apply` (sets KEEP_ALIVE=-1) |
+| `401 Unauthorized` | Wrong/missing Bearer token | Verify `API_KEY` in `.env` and client config |
+| OpenCode hangs on connect | Missing public `/` or `/v1` routes | Don't remove them — they're for SDK preflights |
 | `502 Bad Gateway` | Ollama not running | `systemctl restart ollama` |
-| `npm` hooks fail | `node` not on PATH | Add Node.js to PATH explicitly |
-| Python emoji output fails | Windows cp1252 encoding | Force UTF-8 in script |
+| Bot replies slow | Model too big for CPU | Swap to smaller model — see [Choosing a Model](Choosing-a-Model) |
+| Bot won't pair | Daemon not running | `systemctl --user status openclaw-gateway` |
+| `envsubst: command not found` | Missing `gettext` | `apt install -y gettext` |
+| Python emoji output fails on Windows | cp1252 codepage | `sys.stdout.reconfigure(encoding='utf-8')` |
 
 ---
 
-## 11. Optimization Tips
+## 13. Upgrading
 
-### Eliminate Cold Start Latency
 ```bash
-systemctl edit ollama
-# Add under [Service]:
-Environment="OLLAMA_KEEP_ALIVE=-1"
-# Then: systemctl restart ollama
+cd /opt/hora-model-host
+git pull
+venv/bin/pip install -r gateway/requirements.txt
+systemctl restart gateway
+
+# If you tuned Ollama before, re-apply (script is idempotent)
+sudo deploy/tune_ollama.sh --apply
 ```
 
-### Add HTTPS/TLS (Production)
-Deploy Caddy as a reverse proxy in front of port 8000:
-```bash
-apt install caddy
-# Configure Caddyfile with your domain + auto-SSL
-```
+---
 
-### Rate Limiting
-Add FastAPI middleware for per-IP rate limiting to prevent abuse.
+## See also
 
-### Health Monitoring
-Set up UptimeRobot or similar to ping `/health` every 5 minutes.
-
-### Model Upgrades
-With more RAM, consider larger models for higher quality:
-- `gemma4:e12b` — 12B params, needs ~24 GB RAM
-- `gemma4:e27b` — 27B params, needs ~48 GB RAM
+- [Architecture](Architecture)
+- [Performance Tuning](Performance-Tuning)
+- [Choosing a Model](Choosing-a-Model)
+- [Choosing an Agent](Choosing-an-Agent)
